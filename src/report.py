@@ -1,6 +1,6 @@
 import json
 
-from src.models import Finding, Severity
+from src.models import Finding, Severity, ToolExecution
 
 _SEVERITY_ORDER: tuple[Severity, ...] = (
     Severity.CRITICAL,
@@ -25,19 +25,27 @@ def _count_by_severity(findings: list[Finding]) -> dict[str, int]:
     return counts
 
 
-def render_json(findings: list[Finding]) -> str:
+def render_json(
+    findings: list[Finding],
+    tool_results: list[ToolExecution] | None = None,
+) -> str:
     ordered = sort_findings(findings)
     payload = {
         "summary": {
             "total": len(ordered),
             "by_severity": _count_by_severity(ordered),
         },
+        "tools": [result.to_dict() for result in (tool_results or [])],
         "findings": [finding.to_dict() for finding in ordered],
     }
     return json.dumps(payload, indent=2, ensure_ascii=False)
 
 
-def render_markdown(findings: list[Finding], target: str) -> str:
+def render_markdown(
+    findings: list[Finding],
+    target: str,
+    tool_results: list[ToolExecution] | None = None,
+) -> str:
     ordered = sort_findings(findings)
     counts = _count_by_severity(ordered)
 
@@ -55,6 +63,20 @@ def render_markdown(findings: list[Finding], target: str) -> str:
 
     for severity in _SEVERITY_ORDER:
         lines.append(f"| {severity.value} | {counts[severity.value]} |")
+
+    if tool_results:
+        lines.extend(
+            [
+                "",
+                "## Tool Status",
+                "",
+                "| Tool | Status | Error |",
+                "| --- | --- | --- |",
+            ]
+        )
+        for result in tool_results:
+            error_text = result.error if result.error else "-"
+            lines.append(f"| `{result.tool}` | `{result.status}` | {error_text} |")
 
     lines.extend(["", "## Findings", ""])
 

@@ -140,7 +140,7 @@ class TestRenderMarkdown(unittest.TestCase):
 
 
 class TestCli(unittest.TestCase):
-    def test_warns_on_missing_tool_continues_and_returns_exit_code_1_for_high(self) -> None:
+    def test_fails_closed_with_exit_code_2_and_reports_tool_errors_in_json(self) -> None:
         high_finding = SAMPLE_FINDINGS[1]
         stdout = io.StringIO()
         stderr = io.StringIO()
@@ -163,11 +163,108 @@ class TestCli(unittest.TestCase):
             ):
                 exit_code = main([tmpdir, "--format", "json"])
 
-        self.assertEqual(exit_code, 1)
+        self.assertEqual(exit_code, 2)
         self.assertIn("semgrep", stderr.getvalue().lower())
         parsed = json.loads(stdout.getvalue())
         self.assertEqual(parsed["summary"]["total"], 1)
         self.assertEqual(parsed["findings"][0]["rule_id"], "B602")
+        self.assertEqual(
+            parsed["tools"],
+            [
+                {"tool": "bandit", "status": "ok", "error": None},
+                {"tool": "semgrep", "status": "error", "error": "semgrep missing"},
+                {"tool": "trivy", "status": "ok", "error": None},
+            ],
+        )
+
+    def test_allow_tool_failures_returns_exit_code_1_for_high_on_partial_failure(self) -> None:
+        high_finding = SAMPLE_FINDINGS[1]
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with (
+                patch.dict(
+                    "src.cli._RUNNERS",
+                    {
+                        "bandit": lambda _path: [high_finding],
+                        "semgrep": lambda _path: (_ for _ in ()).throw(
+                            FileNotFoundError("semgrep missing")
+                        ),
+                        "trivy": lambda _path: [],
+                    },
+                    clear=True,
+                ),
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+            ):
+                exit_code = main([tmpdir, "--format", "json", "--allow-tool-failures"])
+
+        self.assertEqual(exit_code, 1)
+        self.assertIn("semgrep", stderr.getvalue().lower())
+        parsed = json.loads(stdout.getvalue())
+        self.assertEqual(parsed["summary"]["total"], 1)
+        self.assertEqual(parsed["tools"][1]["status"], "error")
+
+    def test_returns_exit_code_2_when_all_tools_fail_even_with_allow_tool_failures(self) -> None:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with (
+                patch.dict(
+                    "src.cli._RUNNERS",
+                    {
+                        "bandit": lambda _path: (_ for _ in ()).throw(
+                            RuntimeError("bandit crashed")
+                        ),
+                        "semgrep": lambda _path: (_ for _ in ()).throw(
+                            PermissionError("semgrep not executable")
+                        ),
+                    },
+                    clear=True,
+                ),
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+            ):
+                exit_code = main(
+                    [tmpdir, "--tools", "bandit,semgrep", "--allow-tool-failures"]
+                )
+
+        self.assertEqual(exit_code, 2)
+        output = stdout.getvalue()
+        self.assertIn("## Tool Status", output)
+        self.assertIn("bandit crashed", output)
+        self.assertIn("semgrep not executable", output)
+
+    def test_catches_os_error_and_includes_tool_status_in_markdown_report(self) -> None:
+        medium_finding = SAMPLE_FINDINGS[0]
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with (
+                patch.dict(
+                    "src.cli._RUNNERS",
+                    {
+                        "bandit": lambda _path: (_ for _ in ()).throw(
+                            PermissionError("permission denied")
+                        ),
+                        "semgrep": lambda _path: [medium_finding],
+                    },
+                    clear=True,
+                ),
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+            ):
+                exit_code = main([tmpdir, "--tools", "bandit,semgrep", "--format", "markdown"])
+
+        self.assertEqual(exit_code, 2)
+        self.assertIn("permission denied", stderr.getvalue().lower())
+        markdown = stdout.getvalue()
+        self.assertIn("## Tool Status", markdown)
+        self.assertIn("| `bandit` | `error` | permission denied |", markdown)
+        self.assertIn("| `semgrep` | `ok` | - |", markdown)
 
     def test_returns_exit_code_0_for_medium_only_and_writes_output_file(self) -> None:
         medium_finding = SAMPLE_FINDINGS[0]
@@ -201,6 +298,8 @@ class TestCli(unittest.TestCase):
             self.assertTrue(output_file.exists())
             content = output_file.read_text(encoding="utf-8")
             self.assertIn("insecure-transport", content)
+            self.assertIn("## Tool Status", content)
+            self.assertIn("| `semgrep` | `ok` | - |", content)
 
 
 if __name__ == "__main__":

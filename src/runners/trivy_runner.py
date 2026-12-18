@@ -19,11 +19,25 @@ def parse_trivy_json(raw_json: str | dict[str, Any]) -> list[Finding]:
     if not isinstance(data, dict):
         raise ValueError("Trivy JSON payload must be a JSON object.")
 
+    raw_results = data.get("Results")
+    if raw_results is not None and not isinstance(raw_results, list):
+        raise ValueError("Trivy JSON 'Results' field must be a list.")
+
     findings: list[Finding] = []
-    for result in data.get("Results") or []:
+    for result in raw_results or []:
+        if not isinstance(result, dict):
+            raise ValueError("Each Trivy result entry must be a JSON object.")
+
         target = str(result.get("Target", ""))
 
-        for vuln in result.get("Vulnerabilities") or []:
+        raw_vulns = result.get("Vulnerabilities")
+        if raw_vulns is not None and not isinstance(raw_vulns, list):
+            raise ValueError("Trivy result 'Vulnerabilities' field must be a list.")
+
+        for vuln in raw_vulns or []:
+            if not isinstance(vuln, dict):
+                raise ValueError("Each Trivy vulnerability entry must be a JSON object.")
+
             rule_id = str(vuln.get("VulnerabilityID", "UNKNOWN"))
             severity_key = str(vuln.get("Severity", "")).upper()
             pkg_name = str(vuln.get("PkgName", "unknown-package"))
@@ -47,10 +61,24 @@ def parse_trivy_json(raw_json: str | dict[str, Any]) -> list[Finding]:
                 )
             )
 
-        for misconfig in result.get("Misconfigurations") or []:
+        raw_misconfigs = result.get("Misconfigurations")
+        if raw_misconfigs is not None and not isinstance(raw_misconfigs, list):
+            raise ValueError("Trivy result 'Misconfigurations' field must be a list.")
+
+        for misconfig in raw_misconfigs or []:
+            if not isinstance(misconfig, dict):
+                raise ValueError("Each Trivy misconfiguration entry must be a JSON object.")
+
+            status = misconfig.get("Status")
+            if status is not None and str(status).upper() != "FAIL":
+                continue
+
             rule_id = str(misconfig.get("ID") or misconfig.get("AVDID") or "UNKNOWN")
             severity_key = str(misconfig.get("Severity", "")).upper()
-            cause = misconfig.get("CauseMetadata") or {}
+            raw_cause = misconfig.get("CauseMetadata")
+            if raw_cause is not None and not isinstance(raw_cause, dict):
+                raise ValueError("Trivy misconfiguration 'CauseMetadata' field must be a JSON object.")
+            cause = raw_cause or {}
             raw_line = cause.get("StartLine")
             line = raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) else None
             raw_resolution = misconfig.get("Resolution")
@@ -73,6 +101,7 @@ def parse_trivy_json(raw_json: str | dict[str, Any]) -> list[Finding]:
 
 
 def run_trivy(target_path: Path) -> list[Finding]:
+    resolved_target = target_path.resolve(strict=True)
     command = [
         "trivy",
         "fs",
@@ -81,7 +110,8 @@ def run_trivy(target_path: Path) -> list[Finding]:
         "--format",
         "json",
         "--quiet",
-        str(target_path),
+        "--",
+        str(resolved_target),
     ]
     try:
         completed = subprocess.run(
@@ -103,4 +133,7 @@ def run_trivy(target_path: Path) -> list[Finding]:
     if not completed.stdout.strip():
         return []
 
-    return parse_trivy_json(completed.stdout)
+    try:
+        return parse_trivy_json(completed.stdout)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise RuntimeError(f"Trivy produced invalid JSON output: {exc}") from exc

@@ -3,6 +3,7 @@ from enum import StrEnum
 from typing import Literal
 
 ToolName = Literal["bandit", "semgrep", "trivy"]
+ToolRunStatus = Literal["ok", "error"]
 
 _SEVERITY_WEIGHTS: dict[str, int] = {
     "CRITICAL": 4,
@@ -46,4 +47,18 @@ class Finding:
             "message": self.message,
             "line": self.line,
             "remediation": self.remediation,
+        }
+
+
+@dataclass(frozen=True)
+class ToolExecution:
+    tool: ToolName
+    status: ToolRunStatus
+    error: str | None = None
+
+    def to_dict(self) -> dict[str, str | None]:
+        return {
+            "tool": self.tool,
+            "status": self.status,
+            "error": self.error,
         }

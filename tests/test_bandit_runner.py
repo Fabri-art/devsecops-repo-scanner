@@ -1,5 +1,6 @@
 import json
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -107,21 +108,36 @@ class TestParseBanditJson(unittest.TestCase):
     def test_returns_empty_list_when_results_are_empty(self) -> None:
         self.assertEqual(parse_bandit_json({"results": []}), [])
 
+    def test_returns_empty_list_when_results_is_null(self) -> None:
+        self.assertEqual(parse_bandit_json({"results": None}), [])
+
+    def test_raises_value_error_for_invalid_container_types(self) -> None:
+        with self.assertRaises(ValueError):
+            parse_bandit_json({"results": "invalid"})
+        with self.assertRaises(ValueError):
+            parse_bandit_json({"results": ["not-a-dict"]})
+
 
 class TestRunBandit(unittest.TestCase):
     def test_returns_findings_when_bandit_exits_with_code_1(self) -> None:
-        completed = subprocess.CompletedProcess(
-            args=["bandit", "-r", "repo", "-f", "json", "-q"],
-            returncode=1,
-            stdout=json.dumps(SAMPLE_BANDIT_PAYLOAD),
-            stderr="",
-        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir)
+            resolved = target.resolve(strict=True)
+            expected_cmd = ["bandit", "-r", "-f", "json", "-q", "--", str(resolved)]
+            completed = subprocess.CompletedProcess(
+                args=expected_cmd,
+                returncode=1,
+                stdout=json.dumps(SAMPLE_BANDIT_PAYLOAD),
+                stderr="",
+            )
 
-        with patch("src.runners.bandit_runner.subprocess.run", return_value=completed) as mock_run:
-            findings = run_bandit(Path("repo"))
+            with patch(
+                "src.runners.bandit_runner.subprocess.run", return_value=completed
+            ) as mock_run:
+                findings = run_bandit(target)
 
         mock_run.assert_called_once_with(
-            ["bandit", "-r", "repo", "-f", "json", "-q"],
+            expected_cmd,
             capture_output=True,
             text=True,
             check=False,
@@ -129,26 +145,73 @@ class TestRunBandit(unittest.TestCase):
         self.assertEqual(len(findings), 2)
         self.assertEqual(findings[0].severity, Severity.HIGH)
 
+    def test_resolves_hyphen_prefixed_target_after_end_of_options(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir) / "-evil"
+            target.mkdir()
+            resolved = target.resolve(strict=True)
+            expected_cmd = ["bandit", "-r", "-f", "json", "-q", "--", str(resolved)]
+            completed = subprocess.CompletedProcess(
+                args=expected_cmd,
+                returncode=0,
+                stdout=json.dumps({"results": []}),
+                stderr="",
+            )
+
+            with patch(
+                "src.runners.bandit_runner.subprocess.run", return_value=completed
+            ) as mock_run:
+                findings = run_bandit(target)
+
+        mock_run.assert_called_once_with(
+            expected_cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(findings, [])
+
     def test_raises_clear_error_when_bandit_binary_is_missing(self) -> None:
-        with patch("src.runners.bandit_runner.subprocess.run", side_effect=FileNotFoundError):
-            with self.assertRaises(FileNotFoundError) as ctx:
-                run_bandit(Path("repo"))
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch(
+                "src.runners.bandit_runner.subprocess.run", side_effect=FileNotFoundError
+            ):
+                with self.assertRaises(FileNotFoundError) as ctx:
+                    run_bandit(Path(tmpdir))
 
         self.assertIn("bandit", str(ctx.exception).lower())
 
     def test_raises_runtime_error_on_unexpected_exit_code(self) -> None:
-        completed = subprocess.CompletedProcess(
-            args=["bandit", "-r", "repo", "-f", "json", "-q"],
-            returncode=2,
-            stdout="",
-            stderr="Invalid target directory",
-        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir)
+            completed = subprocess.CompletedProcess(
+                args=["bandit", "-r", "-f", "json", "-q", "--", str(target.resolve(strict=True))],
+                returncode=2,
+                stdout="",
+                stderr="Invalid target directory",
+            )
 
-        with patch("src.runners.bandit_runner.subprocess.run", return_value=completed):
-            with self.assertRaises(RuntimeError) as ctx:
-                run_bandit(Path("repo"))
+            with patch("src.runners.bandit_runner.subprocess.run", return_value=completed):
+                with self.assertRaises(RuntimeError) as ctx:
+                    run_bandit(target)
 
         self.assertIn("2", str(ctx.exception))
+
+    def test_raises_runtime_error_on_invalid_json_stdout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir)
+            completed = subprocess.CompletedProcess(
+                args=["bandit", "-r", "-f", "json", "-q", "--", str(target.resolve(strict=True))],
+                returncode=0,
+                stdout="{not valid json",
+                stderr="",
+            )
+
+            with patch("src.runners.bandit_runner.subprocess.run", return_value=completed):
+                with self.assertRaises(RuntimeError) as ctx:
+                    run_bandit(target)
+
+        self.assertIn("invalid json", str(ctx.exception).lower())
 
 
 if __name__ == "__main__":

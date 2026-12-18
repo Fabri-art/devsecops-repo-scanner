@@ -1,5 +1,6 @@
 import json
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -111,11 +112,77 @@ class TestParseTrivyJson(unittest.TestCase):
         self.assertIsNone(findings[0].remediation)
         self.assertIn("openssl (3.0.1)", findings[0].message)
 
+    def test_ignores_non_fail_misconfigurations_and_keeps_fail_or_missing_status(self) -> None:
+        payload = {
+            "Results": [
+                {
+                    "Target": "Dockerfile",
+                    "Misconfigurations": [
+                        {
+                            "ID": "DS-0002",
+                            "Title": "Non-root user configured",
+                            "Severity": "HIGH",
+                            "Status": "PASS",
+                        },
+                        {
+                            "ID": "DS-0026",
+                            "Title": "Healthcheck exempted",
+                            "Severity": "LOW",
+                            "Status": "EXCEPTION",
+                        },
+                        {
+                            "ID": "DS-0001",
+                            "Title": "Latest tag used",
+                            "Severity": "MEDIUM",
+                            "Status": "FAIL",
+                            "Message": "Avoid :latest tag.",
+                        },
+                        {
+                            "ID": "DS-0099",
+                            "Title": "Legacy entry without status",
+                            "Severity": "LOW",
+                            "Message": "Status key omitted.",
+                        },
+                    ],
+                }
+            ]
+        }
+
+        findings = parse_trivy_json(payload)
+
+        self.assertEqual([f.rule_id for f in findings], ["DS-0001", "DS-0099"])
+
+    def test_raises_value_error_for_invalid_container_types(self) -> None:
+        invalid_payloads = [
+            {"Results": "invalid"},
+            {"Results": ["not-a-dict"]},
+            {"Results": [{"Target": "a", "Vulnerabilities": "invalid"}]},
+            {"Results": [{"Target": "a", "Vulnerabilities": ["not-a-dict"]}]},
+            {"Results": [{"Target": "a", "Misconfigurations": "invalid"}]},
+            {"Results": [{"Target": "a", "Misconfigurations": ["not-a-dict"]}]},
+            {
+                "Results": [
+                    {
+                        "Target": "Dockerfile",
+                        "Misconfigurations": [
+                            {"ID": "DS-1", "Status": "FAIL", "CauseMetadata": "not-a-dict"}
+                        ],
+                    }
+                ]
+            },
+        ]
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload):
+                with self.assertRaises(ValueError):
+                    parse_trivy_json(payload)
+
 
 class TestRunTrivy(unittest.TestCase):
     def test_runs_trivy_fs_and_parses_findings(self) -> None:
-        completed = subprocess.CompletedProcess(
-            args=[
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir)
+            resolved = target.resolve(strict=True)
+            expected_cmd = [
                 "trivy",
                 "fs",
                 "--scanners",
@@ -123,27 +190,23 @@ class TestRunTrivy(unittest.TestCase):
                 "--format",
                 "json",
                 "--quiet",
-                "repo",
-            ],
-            returncode=0,
-            stdout=json.dumps(SAMPLE_TRIVY_PAYLOAD),
-            stderr="",
-        )
+                "--",
+                str(resolved),
+            ]
+            completed = subprocess.CompletedProcess(
+                args=expected_cmd,
+                returncode=0,
+                stdout=json.dumps(SAMPLE_TRIVY_PAYLOAD),
+                stderr="",
+            )
 
-        with patch("src.runners.trivy_runner.subprocess.run", return_value=completed) as mock_run:
-            findings = run_trivy(Path("repo"))
+            with patch(
+                "src.runners.trivy_runner.subprocess.run", return_value=completed
+            ) as mock_run:
+                findings = run_trivy(target)
 
         mock_run.assert_called_once_with(
-            [
-                "trivy",
-                "fs",
-                "--scanners",
-                "vuln,misconfig",
-                "--format",
-                "json",
-                "--quiet",
-                "repo",
-            ],
+            expected_cmd,
             capture_output=True,
             text=True,
             check=False,
@@ -152,16 +215,12 @@ class TestRunTrivy(unittest.TestCase):
         self.assertEqual(findings[0].severity, Severity.CRITICAL)
         self.assertEqual(findings[1].rule_id, "AVD-AWS-0086")
 
-    def test_raises_clear_error_when_trivy_binary_is_missing(self) -> None:
-        with patch("src.runners.trivy_runner.subprocess.run", side_effect=FileNotFoundError):
-            with self.assertRaises(FileNotFoundError) as ctx:
-                run_trivy(Path("repo"))
-
-        self.assertIn("trivy", str(ctx.exception).lower())
-
-    def test_raises_runtime_error_on_nonzero_exit_code(self) -> None:
-        completed = subprocess.CompletedProcess(
-            args=[
+    def test_resolves_hyphen_prefixed_target_after_end_of_options(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir) / "-evil"
+            target.mkdir()
+            resolved = target.resolve(strict=True)
+            expected_cmd = [
                 "trivy",
                 "fs",
                 "--scanners",
@@ -169,18 +228,90 @@ class TestRunTrivy(unittest.TestCase):
                 "--format",
                 "json",
                 "--quiet",
-                "repo",
-            ],
-            returncode=1,
-            stdout="",
-            stderr="fatal error: target path does not exist",
-        )
+                "--",
+                str(resolved),
+            ]
+            completed = subprocess.CompletedProcess(
+                args=expected_cmd,
+                returncode=0,
+                stdout=json.dumps({"Results": []}),
+                stderr="",
+            )
 
-        with patch("src.runners.trivy_runner.subprocess.run", return_value=completed):
-            with self.assertRaises(RuntimeError) as ctx:
-                run_trivy(Path("repo"))
+            with patch(
+                "src.runners.trivy_runner.subprocess.run", return_value=completed
+            ) as mock_run:
+                findings = run_trivy(target)
+
+        mock_run.assert_called_once_with(
+            expected_cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(findings, [])
+
+    def test_raises_clear_error_when_trivy_binary_is_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch(
+                "src.runners.trivy_runner.subprocess.run", side_effect=FileNotFoundError
+            ):
+                with self.assertRaises(FileNotFoundError) as ctx:
+                    run_trivy(Path(tmpdir))
+
+        self.assertIn("trivy", str(ctx.exception).lower())
+
+    def test_raises_runtime_error_on_nonzero_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir)
+            completed = subprocess.CompletedProcess(
+                args=[
+                    "trivy",
+                    "fs",
+                    "--scanners",
+                    "vuln,misconfig",
+                    "--format",
+                    "json",
+                    "--quiet",
+                    "--",
+                    str(target.resolve(strict=True)),
+                ],
+                returncode=1,
+                stdout="",
+                stderr="fatal error: target path does not exist",
+            )
+
+            with patch("src.runners.trivy_runner.subprocess.run", return_value=completed):
+                with self.assertRaises(RuntimeError) as ctx:
+                    run_trivy(target)
 
         self.assertIn("1", str(ctx.exception))
+
+    def test_raises_runtime_error_on_invalid_json_stdout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir)
+            completed = subprocess.CompletedProcess(
+                args=[
+                    "trivy",
+                    "fs",
+                    "--scanners",
+                    "vuln,misconfig",
+                    "--format",
+                    "json",
+                    "--quiet",
+                    "--",
+                    str(target.resolve(strict=True)),
+                ],
+                returncode=0,
+                stdout="{not valid json",
+                stderr="",
+            )
+
+            with patch("src.runners.trivy_runner.subprocess.run", return_value=completed):
+                with self.assertRaises(RuntimeError) as ctx:
+                    run_trivy(target)
+
+        self.assertIn("invalid json", str(ctx.exception).lower())
 
 
 if __name__ == "__main__":

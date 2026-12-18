@@ -2,14 +2,15 @@ import argparse
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
-from src.models import Finding, Severity
+from src.models import Finding, Severity, ToolExecution, ToolName
 from src.report import render_json, render_markdown
 from src.runners.bandit_runner import run_bandit
 from src.runners.semgrep_runner import run_semgrep
 from src.runners.trivy_runner import run_trivy
 
-_RUNNERS: dict[str, Callable[[Path], list[Finding]]] = {
+_RUNNERS: dict[ToolName, Callable[[Path], list[Finding]]] = {
     "bandit": run_bandit,
     "semgrep": run_semgrep,
     "trivy": run_trivy,
@@ -18,8 +19,8 @@ _RUNNERS: dict[str, Callable[[Path], list[Finding]]] = {
 _FAILING_SEVERITIES: frozenset[Severity] = frozenset({Severity.CRITICAL, Severity.HIGH})
 
 
-def _parse_tools(raw_tools: str, parser: argparse.ArgumentParser) -> list[str]:
-    selected: list[str] = []
+def _parse_tools(raw_tools: str, parser: argparse.ArgumentParser) -> list[ToolName]:
+    selected: list[ToolName] = []
     for entry in raw_tools.split(","):
         tool = entry.strip().lower()
         if not tool:
@@ -27,8 +28,9 @@ def _parse_tools(raw_tools: str, parser: argparse.ArgumentParser) -> list[str]:
         if tool not in _RUNNERS:
             supported = ", ".join(_RUNNERS)
             parser.error(f"Unknown tool '{tool}'. Supported tools: {supported}.")
-        if tool not in selected:
-            selected.append(tool)
+        typed_tool = cast(ToolName, tool)
+        if typed_tool not in selected:
+            selected.append(typed_tool)
 
     if not selected:
         parser.error("At least one tool must be specified via --tools.")
@@ -63,6 +65,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default="bandit,semgrep,trivy",
         help="Comma-separated list of tools to run (default: bandit,semgrep,trivy).",
     )
+    parser.add_argument(
+        "--allow-tool-failures",
+        action="store_true",
+        default=False,
+        help="Continue with best-effort exit codes when some tools fail (still exits 2 if all tools fail).",
+    )
     return parser
 
 
@@ -77,17 +85,21 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     findings: list[Finding] = []
+    tool_results: list[ToolExecution] = []
     for tool in tools:
         runner = _RUNNERS[tool]
         try:
             findings.extend(runner(target))
-        except (FileNotFoundError, RuntimeError) as exc:
-            print(f"Warning: skipping {tool}: {exc}", file=sys.stderr)
+        except (OSError, RuntimeError) as exc:
+            tool_results.append(ToolExecution(tool=tool, status="error", error=str(exc)))
+            print(f"Warning: {tool} failed: {exc}", file=sys.stderr)
+        else:
+            tool_results.append(ToolExecution(tool=tool, status="ok"))
 
     report = (
-        render_json(findings)
+        render_json(findings, tool_results=tool_results)
         if args.format == "json"
-        else render_markdown(findings, target=str(target))
+        else render_markdown(findings, target=str(target), tool_results=tool_results)
     )
 
     if args.output is not None:
@@ -95,6 +107,10 @@ def main(argv: list[str] | None = None) -> int:
         args.output.write_text(report, encoding="utf-8")
     else:
         print(report, end="" if report.endswith("\n") else "\n")
+
+    failed_count = sum(1 for result in tool_results if result.status == "error")
+    if failed_count == len(tools) or (failed_count > 0 and not args.allow_tool_failures):
+        return 2
 
     has_blocking_findings = any(f.severity in _FAILING_SEVERITIES for f in findings)
     return 1 if has_blocking_findings else 0

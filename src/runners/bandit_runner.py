@@ -18,8 +18,15 @@ def parse_bandit_json(raw_json: str | dict[str, Any]) -> list[Finding]:
     if not isinstance(data, dict):
         raise ValueError("Bandit JSON payload must be a JSON object.")
 
+    raw_results = data.get("results")
+    if raw_results is not None and not isinstance(raw_results, list):
+        raise ValueError("Bandit JSON 'results' field must be a list.")
+
     findings: list[Finding] = []
-    for item in data.get("results", []):
+    for item in raw_results or []:
+        if not isinstance(item, dict):
+            raise ValueError("Each Bandit result entry must be a JSON object.")
+
         severity_key = str(item.get("issue_severity", "")).upper()
         rule_id = str(item.get("test_id", "UNKNOWN"))
         raw_line = item.get("line_number")
@@ -44,7 +51,8 @@ def parse_bandit_json(raw_json: str | dict[str, Any]) -> list[Finding]:
 
 
 def run_bandit(target_path: Path) -> list[Finding]:
-    command = ["bandit", "-r", str(target_path), "-f", "json", "-q"]
+    resolved_target = target_path.resolve(strict=True)
+    command = ["bandit", "-r", "-f", "json", "-q", "--", str(resolved_target)]
     try:
         completed = subprocess.run(
             command,
@@ -65,4 +73,7 @@ def run_bandit(target_path: Path) -> list[Finding]:
     if not completed.stdout.strip():
         return []
 
-    return parse_bandit_json(completed.stdout)
+    try:
+        return parse_bandit_json(completed.stdout)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise RuntimeError(f"Bandit produced invalid JSON output: {exc}") from exc

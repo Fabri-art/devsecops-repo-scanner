@@ -1,5 +1,6 @@
 import json
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -117,21 +118,58 @@ class TestParseSemgrepJson(unittest.TestCase):
     def test_returns_empty_list_when_results_are_empty(self) -> None:
         self.assertEqual(parse_semgrep_json({"results": []}), [])
 
+    def test_raises_value_error_for_invalid_container_types(self) -> None:
+        invalid_payloads = [
+            {"results": "invalid"},
+            {"results": ["not-a-dict"]},
+            {"results": [{"check_id": "rule", "extra": "not-a-dict"}]},
+            {"results": [{"check_id": "rule", "start": "not-a-dict"}]},
+            {"results": [{"check_id": "rule", "extra": {"metadata": "not-a-dict"}}]},
+            {
+                "results": [
+                    {
+                        "check_id": "rule",
+                        "extra": {"metadata": {"references": "https://example.com"}},
+                    }
+                ]
+            },
+        ]
+        for payload in invalid_payloads:
+            with self.subTest(payload=payload):
+                with self.assertRaises(ValueError):
+                    parse_semgrep_json(payload)
+
 
 class TestRunSemgrep(unittest.TestCase):
     def test_returns_findings_when_semgrep_exits_with_code_1(self) -> None:
-        completed = subprocess.CompletedProcess(
-            args=["semgrep", "--config", "auto", "--json", "--quiet", "repo"],
-            returncode=1,
-            stdout=json.dumps(SAMPLE_SEMGREP_PAYLOAD),
-            stderr="",
-        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir)
+            resolved = target.resolve(strict=True)
+            expected_cmd = [
+                "semgrep",
+                "--config",
+                "auto",
+                "--json",
+                "--quiet",
+                "--metrics=off",
+                "--no-git-ignore",
+                "--",
+                str(resolved),
+            ]
+            completed = subprocess.CompletedProcess(
+                args=expected_cmd,
+                returncode=1,
+                stdout=json.dumps(SAMPLE_SEMGREP_PAYLOAD),
+                stderr="",
+            )
 
-        with patch("src.runners.semgrep_runner.subprocess.run", return_value=completed) as mock_run:
-            findings = run_semgrep(Path("repo"))
+            with patch(
+                "src.runners.semgrep_runner.subprocess.run", return_value=completed
+            ) as mock_run:
+                findings = run_semgrep(target)
 
         mock_run.assert_called_once_with(
-            ["semgrep", "--config", "auto", "--json", "--quiet", "repo"],
+            expected_cmd,
             capture_output=True,
             text=True,
             check=False,
@@ -139,26 +177,103 @@ class TestRunSemgrep(unittest.TestCase):
         self.assertEqual(len(findings), 3)
         self.assertEqual(findings[0].severity, Severity.HIGH)
 
+    def test_resolves_hyphen_prefixed_target_after_end_of_options(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir) / "-evil"
+            target.mkdir()
+            resolved = target.resolve(strict=True)
+            expected_cmd = [
+                "semgrep",
+                "--config",
+                "auto",
+                "--json",
+                "--quiet",
+                "--metrics=off",
+                "--no-git-ignore",
+                "--",
+                str(resolved),
+            ]
+            completed = subprocess.CompletedProcess(
+                args=expected_cmd,
+                returncode=0,
+                stdout=json.dumps({"results": []}),
+                stderr="",
+            )
+
+            with patch(
+                "src.runners.semgrep_runner.subprocess.run", return_value=completed
+            ) as mock_run:
+                findings = run_semgrep(target)
+
+        mock_run.assert_called_once_with(
+            expected_cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(findings, [])
+
     def test_raises_clear_error_when_semgrep_binary_is_missing(self) -> None:
-        with patch("src.runners.semgrep_runner.subprocess.run", side_effect=FileNotFoundError):
-            with self.assertRaises(FileNotFoundError) as ctx:
-                run_semgrep(Path("repo"))
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with patch(
+                "src.runners.semgrep_runner.subprocess.run", side_effect=FileNotFoundError
+            ):
+                with self.assertRaises(FileNotFoundError) as ctx:
+                    run_semgrep(Path(tmpdir))
 
         self.assertIn("semgrep", str(ctx.exception).lower())
 
     def test_raises_runtime_error_on_unexpected_exit_code(self) -> None:
-        completed = subprocess.CompletedProcess(
-            args=["semgrep", "--config", "auto", "--json", "--quiet", "repo"],
-            returncode=2,
-            stdout="",
-            stderr="Invalid configuration",
-        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir)
+            completed = subprocess.CompletedProcess(
+                args=[
+                    "semgrep",
+                    "--config",
+                    "auto",
+                    "--json",
+                    "--quiet",
+                    "--metrics=off",
+                    "--no-git-ignore",
+                    "--",
+                    str(target.resolve(strict=True)),
+                ],
+                returncode=2,
+                stdout="",
+                stderr="Invalid configuration",
+            )
 
-        with patch("src.runners.semgrep_runner.subprocess.run", return_value=completed):
-            with self.assertRaises(RuntimeError) as ctx:
-                run_semgrep(Path("repo"))
+            with patch("src.runners.semgrep_runner.subprocess.run", return_value=completed):
+                with self.assertRaises(RuntimeError) as ctx:
+                    run_semgrep(target)
 
         self.assertIn("2", str(ctx.exception))
+
+    def test_raises_runtime_error_on_invalid_json_stdout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir)
+            completed = subprocess.CompletedProcess(
+                args=[
+                    "semgrep",
+                    "--config",
+                    "auto",
+                    "--json",
+                    "--quiet",
+                    "--metrics=off",
+                    "--no-git-ignore",
+                    "--",
+                    str(target.resolve(strict=True)),
+                ],
+                returncode=0,
+                stdout="{not valid json",
+                stderr="",
+            )
+
+            with patch("src.runners.semgrep_runner.subprocess.run", return_value=completed):
+                with self.assertRaises(RuntimeError) as ctx:
+                    run_semgrep(target)
+
+        self.assertIn("invalid json", str(ctx.exception).lower())
 
 
 if __name__ == "__main__":

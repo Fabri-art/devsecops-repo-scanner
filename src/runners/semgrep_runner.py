@@ -21,18 +21,40 @@ def parse_semgrep_json(raw_json: str | dict[str, Any]) -> list[Finding]:
     if not isinstance(data, dict):
         raise ValueError("Semgrep JSON payload must be a JSON object.")
 
+    raw_results = data.get("results")
+    if raw_results is not None and not isinstance(raw_results, list):
+        raise ValueError("Semgrep JSON 'results' field must be a list.")
+
     findings: list[Finding] = []
-    for item in data.get("results") or []:
-        extra = item.get("extra") or {}
-        start = item.get("start") or {}
-        metadata = extra.get("metadata") or {}
+    for item in raw_results or []:
+        if not isinstance(item, dict):
+            raise ValueError("Each Semgrep result entry must be a JSON object.")
+
+        raw_extra = item.get("extra")
+        if raw_extra is not None and not isinstance(raw_extra, dict):
+            raise ValueError("Semgrep result 'extra' field must be a JSON object.")
+        extra = raw_extra or {}
+
+        raw_start = item.get("start")
+        if raw_start is not None and not isinstance(raw_start, dict):
+            raise ValueError("Semgrep result 'start' field must be a JSON object.")
+        start = raw_start or {}
+
+        raw_metadata = extra.get("metadata")
+        if raw_metadata is not None and not isinstance(raw_metadata, dict):
+            raise ValueError("Semgrep result 'metadata' field must be a JSON object.")
+        metadata = raw_metadata or {}
+
+        raw_references = metadata.get("references")
+        if raw_references is not None and not isinstance(raw_references, list):
+            raise ValueError("Semgrep result 'references' field must be a list.")
+        references = raw_references or []
 
         rule_id = str(item.get("check_id", "UNKNOWN"))
         severity_key = str(extra.get("severity", "")).upper()
         raw_line = start.get("line")
         line = raw_line if isinstance(raw_line, int) and not isinstance(raw_line, bool) else None
 
-        references = metadata.get("references") or []
         raw_remediation = extra.get("fix") or (references[0] if references else None)
         remediation = str(raw_remediation) if raw_remediation else None
 
@@ -53,7 +75,18 @@ def parse_semgrep_json(raw_json: str | dict[str, Any]) -> list[Finding]:
 
 
 def run_semgrep(target_path: Path) -> list[Finding]:
-    command = ["semgrep", "--config", "auto", "--json", "--quiet", str(target_path)]
+    resolved_target = target_path.resolve(strict=True)
+    command = [
+        "semgrep",
+        "--config",
+        "auto",
+        "--json",
+        "--quiet",
+        "--metrics=off",
+        "--no-git-ignore",
+        "--",
+        str(resolved_target),
+    ]
     try:
         completed = subprocess.run(
             command,
@@ -74,4 +107,7 @@ def run_semgrep(target_path: Path) -> list[Finding]:
     if not completed.stdout.strip():
         return []
 
-    return parse_semgrep_json(completed.stdout)
+    try:
+        return parse_semgrep_json(completed.stdout)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise RuntimeError(f"Semgrep produced invalid JSON output: {exc}") from exc
