@@ -7,7 +7,7 @@ from typing import cast
 from src.models import Finding, Severity, ToolExecution, ToolName
 from src.report import render_json, render_markdown
 from src.runners.bandit_runner import run_bandit
-from src.runners.semgrep_runner import run_semgrep
+from src.runners.semgrep_runner import DEFAULT_SEMGREP_CONFIG, run_semgrep
 from src.runners.trivy_runner import run_trivy
 
 _RUNNERS: dict[ToolName, Callable[[Path], list[Finding]]] = {
@@ -66,6 +66,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Comma-separated list of tools to run (default: bandit,semgrep,trivy).",
     )
     parser.add_argument(
+        "--semgrep-config",
+        default=DEFAULT_SEMGREP_CONFIG,
+        help=f"Semgrep rule config to pass via --config (default: {DEFAULT_SEMGREP_CONFIG}).",
+    )
+    parser.add_argument(
         "--allow-tool-failures",
         action="store_true",
         default=False,
@@ -78,6 +83,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     tools = _parse_tools(args.tools, parser)
+    semgrep_config = args.semgrep_config.strip()
+    if not semgrep_config:
+        parser.error("--semgrep-config must not be empty.")
     target: Path = args.target
 
     if not target.exists():
@@ -89,7 +97,10 @@ def main(argv: list[str] | None = None) -> int:
     for tool in tools:
         runner = _RUNNERS[tool]
         try:
-            findings.extend(runner(target))
+            if tool == "semgrep" and runner is run_semgrep:
+                findings.extend(run_semgrep(target, config=semgrep_config))
+            else:
+                findings.extend(runner(target))
         except (OSError, RuntimeError) as exc:
             tool_results.append(ToolExecution(tool=tool, status="error", error=str(exc)))
             print(f"Warning: {tool} failed: {exc}", file=sys.stderr)

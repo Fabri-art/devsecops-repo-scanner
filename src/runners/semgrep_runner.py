@@ -5,6 +5,8 @@ from typing import Any
 
 from src.models import Finding, Severity
 
+DEFAULT_SEMGREP_CONFIG = "p/default"
+
 _SEVERITY_MAP: dict[str, Severity] = {
     "CRITICAL": Severity.CRITICAL,
     "ERROR": Severity.HIGH,
@@ -74,12 +76,16 @@ def parse_semgrep_json(raw_json: str | dict[str, Any]) -> list[Finding]:
     return findings
 
 
-def run_semgrep(target_path: Path) -> list[Finding]:
+def run_semgrep(target_path: Path, config: str = DEFAULT_SEMGREP_CONFIG) -> list[Finding]:
+    normalized_config = config.strip()
+    if not normalized_config:
+        raise ValueError("Semgrep config must not be empty.")
+
     resolved_target = target_path.resolve(strict=True)
     command = [
         "semgrep",
         "--config",
-        "auto",
+        normalized_config,
         "--json",
         "--quiet",
         "--metrics=off",

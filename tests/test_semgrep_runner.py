@@ -1,10 +1,13 @@
+import io
 import json
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from src.cli import main
 from src.models import Finding, Severity
 from src.runners.semgrep_runner import parse_semgrep_json, run_semgrep
 
@@ -148,7 +151,7 @@ class TestRunSemgrep(unittest.TestCase):
             expected_cmd = [
                 "semgrep",
                 "--config",
-                "auto",
+                "p/default",
                 "--json",
                 "--quiet",
                 "--metrics=off",
@@ -185,7 +188,7 @@ class TestRunSemgrep(unittest.TestCase):
             expected_cmd = [
                 "semgrep",
                 "--config",
-                "auto",
+                "p/default",
                 "--json",
                 "--quiet",
                 "--metrics=off",
@@ -230,7 +233,7 @@ class TestRunSemgrep(unittest.TestCase):
                 args=[
                     "semgrep",
                     "--config",
-                    "auto",
+                    "p/default",
                     "--json",
                     "--quiet",
                     "--metrics=off",
@@ -256,7 +259,7 @@ class TestRunSemgrep(unittest.TestCase):
                 args=[
                     "semgrep",
                     "--config",
-                    "auto",
+                    "p/default",
                     "--json",
                     "--quiet",
                     "--metrics=off",
@@ -274,6 +277,123 @@ class TestRunSemgrep(unittest.TestCase):
                     run_semgrep(target)
 
         self.assertIn("invalid json", str(ctx.exception).lower())
+
+    def test_accepts_custom_semgrep_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir)
+            resolved = target.resolve(strict=True)
+            expected_cmd = [
+                "semgrep",
+                "--config",
+                "p/python",
+                "--json",
+                "--quiet",
+                "--metrics=off",
+                "--no-git-ignore",
+                "--",
+                str(resolved),
+            ]
+            completed = subprocess.CompletedProcess(
+                args=expected_cmd,
+                returncode=0,
+                stdout=json.dumps({"results": []}),
+                stderr="",
+            )
+
+            with patch(
+                "src.runners.semgrep_runner.subprocess.run", return_value=completed
+            ) as mock_run:
+                findings = run_semgrep(target, config="p/python")
+
+        mock_run.assert_called_once_with(
+            expected_cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(findings, [])
+
+
+class TestCliSemgrepConfig(unittest.TestCase):
+    def test_cli_uses_p_default_config_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir)
+            resolved = target.resolve(strict=True)
+            expected_cmd = [
+                "semgrep",
+                "--config",
+                "p/default",
+                "--json",
+                "--quiet",
+                "--metrics=off",
+                "--no-git-ignore",
+                "--",
+                str(resolved),
+            ]
+            completed = subprocess.CompletedProcess(
+                args=expected_cmd,
+                returncode=0,
+                stdout=json.dumps({"results": []}),
+                stderr="",
+            )
+
+            with (
+                patch(
+                    "src.runners.semgrep_runner.subprocess.run", return_value=completed
+                ) as mock_run,
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                exit_code = main([tmpdir, "--tools", "semgrep"])
+
+        self.assertEqual(exit_code, 0)
+        mock_run.assert_called_once_with(
+            expected_cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_cli_forwards_semgrep_config_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir)
+            resolved = target.resolve(strict=True)
+            expected_cmd = [
+                "semgrep",
+                "--config",
+                "p/python",
+                "--json",
+                "--quiet",
+                "--metrics=off",
+                "--no-git-ignore",
+                "--",
+                str(resolved),
+            ]
+            completed = subprocess.CompletedProcess(
+                args=expected_cmd,
+                returncode=0,
+                stdout=json.dumps({"results": []}),
+                stderr="",
+            )
+
+            with (
+                patch(
+                    "src.runners.semgrep_runner.subprocess.run", return_value=completed
+                ) as mock_run,
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                exit_code = main(
+                    [tmpdir, "--tools", "semgrep", "--semgrep-config", "p/python"]
+                )
+
+        self.assertEqual(exit_code, 0)
+        mock_run.assert_called_once_with(
+            expected_cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
 
 
 if __name__ == "__main__":
