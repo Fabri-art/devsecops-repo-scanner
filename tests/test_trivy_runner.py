@@ -209,6 +209,8 @@ class TestRunTrivy(unittest.TestCase):
             expected_cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         self.assertEqual(len(findings), 2)
@@ -247,6 +249,8 @@ class TestRunTrivy(unittest.TestCase):
             expected_cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         self.assertEqual(findings, [])

@@ -18,6 +18,18 @@ def parse_bandit_json(raw_json: str | dict[str, Any]) -> list[Finding]:
     if not isinstance(data, dict):
         raise ValueError("Bandit JSON payload must be a JSON object.")
 
+    raw_errors = data.get("errors")
+    if raw_errors is not None and not isinstance(raw_errors, list):
+        raise ValueError("Bandit JSON 'errors' field must be a list.")
+    if raw_errors:
+        details = "; ".join(
+            f"{err.get('filename', '<unknown>')}: {err.get('reason', err)}"
+            if isinstance(err, dict)
+            else str(err)
+            for err in raw_errors
+        )
+        raise ValueError(f"Bandit reported scan errors: {details}")
+
     raw_results = data.get("results")
     if raw_results is not None and not isinstance(raw_results, list):
         raise ValueError("Bandit JSON 'results' field must be a list.")
@@ -58,6 +70,8 @@ def run_bandit(target_path: Path) -> list[Finding]:
             command,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
     except FileNotFoundError as exc:
@@ -71,6 +85,9 @@ def run_bandit(target_path: Path) -> list[Finding]:
         raise RuntimeError(f"Bandit failed with exit code {completed.returncode}: {stderr}")
 
     if not completed.stdout.strip():
+        if completed.returncode == 1:
+            stderr = completed.stderr.strip() or "No stderr output."
+            raise RuntimeError(f"Bandit exited with code 1 without JSON output: {stderr}")
         return []
 
     try:

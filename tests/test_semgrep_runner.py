@@ -121,6 +121,21 @@ class TestParseSemgrepJson(unittest.TestCase):
     def test_returns_empty_list_when_results_are_empty(self) -> None:
         self.assertEqual(parse_semgrep_json({"results": []}), [])
 
+    def test_raises_value_error_on_fatal_semgrep_errors_and_ignores_warnings(self) -> None:
+        warn_only = {
+            "results": [],
+            "errors": [{"level": "warn", "message": "partial parse warning"}],
+        }
+        self.assertEqual(parse_semgrep_json(warn_only), [])
+
+        fatal = {
+            "results": [],
+            "errors": [{"level": "error", "message": "invalid rule syntax"}],
+        }
+        with self.assertRaises(ValueError) as ctx:
+            parse_semgrep_json(fatal)
+        self.assertIn("invalid rule syntax", str(ctx.exception))
+
     def test_raises_value_error_for_invalid_container_types(self) -> None:
         invalid_payloads = [
             {"results": "invalid"},
@@ -175,6 +190,8 @@ class TestRunSemgrep(unittest.TestCase):
             expected_cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         self.assertEqual(len(findings), 3)
@@ -212,6 +229,8 @@ class TestRunSemgrep(unittest.TestCase):
             expected_cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         self.assertEqual(findings, [])
@@ -278,6 +297,22 @@ class TestRunSemgrep(unittest.TestCase):
 
         self.assertIn("invalid json", str(ctx.exception).lower())
 
+    def test_raises_runtime_error_when_exit_code_1_has_empty_stdout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir)
+            completed = subprocess.CompletedProcess(
+                args=["semgrep", "--config", "p/default", "--", str(target.resolve(strict=True))],
+                returncode=1,
+                stdout="",
+                stderr="network unreachable",
+            )
+
+            with patch("src.runners.semgrep_runner.subprocess.run", return_value=completed):
+                with self.assertRaises(RuntimeError) as ctx:
+                    run_semgrep(target)
+
+        self.assertIn("network unreachable", str(ctx.exception))
+
     def test_accepts_custom_semgrep_config(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             target = Path(tmpdir)
@@ -309,6 +344,8 @@ class TestRunSemgrep(unittest.TestCase):
             expected_cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         self.assertEqual(findings, [])
@@ -351,6 +388,8 @@ class TestCliSemgrepConfig(unittest.TestCase):
             expected_cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
 
@@ -392,6 +431,8 @@ class TestCliSemgrepConfig(unittest.TestCase):
             expected_cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
 

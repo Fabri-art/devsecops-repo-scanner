@@ -23,6 +23,21 @@ def parse_semgrep_json(raw_json: str | dict[str, Any]) -> list[Finding]:
     if not isinstance(data, dict):
         raise ValueError("Semgrep JSON payload must be a JSON object.")
 
+    raw_errors = data.get("errors")
+    if raw_errors is not None and not isinstance(raw_errors, list):
+        raise ValueError("Semgrep JSON 'errors' field must be a list.")
+    fatal_errors: list[str] = []
+    for err in raw_errors or []:
+        if isinstance(err, dict):
+            level = str(err.get("level") or "error").lower()
+            if level in ("warn", "warning", "info"):
+                continue
+            fatal_errors.append(str(err.get("message") or err.get("short_msg") or err))
+        else:
+            fatal_errors.append(str(err))
+    if fatal_errors:
+        raise ValueError(f"Semgrep reported fatal errors: {'; '.join(fatal_errors)}")
+
     raw_results = data.get("results")
     if raw_results is not None and not isinstance(raw_results, list):
         raise ValueError("Semgrep JSON 'results' field must be a list.")
@@ -98,6 +113,8 @@ def run_semgrep(target_path: Path, config: str = DEFAULT_SEMGREP_CONFIG) -> list
             command,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
     except FileNotFoundError as exc:
@@ -111,6 +128,9 @@ def run_semgrep(target_path: Path, config: str = DEFAULT_SEMGREP_CONFIG) -> list
         raise RuntimeError(f"Semgrep failed with exit code {completed.returncode}: {stderr}")
 
     if not completed.stdout.strip():
+        if completed.returncode == 1:
+            stderr = completed.stderr.strip() or "No stderr output."
+            raise RuntimeError(f"Semgrep exited with code 1 without JSON output: {stderr}")
         return []
 
     try:

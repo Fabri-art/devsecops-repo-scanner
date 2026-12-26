@@ -4,7 +4,7 @@ CLI en Python (empaquetado en Docker) que ejecuta análisis estático de código
 
 ## Problema que resuelve y stack elegido
 
-Cada motor de seguridad usa un formato JSON, nombres de campos y escalas de severidad distintos (`issue_severity` en Bandit, `extra.severity` en Semgrep, `Severity` en Trivy). Este proyecto unifica su salida en un contrato común (`Finding`) con códigos de salida pensados para CI/CD (`1` si hay hallazgos `HIGH` o `CRITICAL`, `0` en caso contrario).
+Cada motor de seguridad usa un formato JSON, nombres de campos y escalas de severidad distintos (`issue_severity` en Bandit, `extra.severity` en Semgrep, `Severity` en Trivy). Este proyecto unifica su salida en un contrato común (`Finding`) con códigos de salida pensados para CI/CD (`0` sin hallazgos bloqueantes, `1` si hay hallazgos `HIGH` o `CRITICAL`, y `2` en modo *fail-closed* si falla algún escáner o la ruta objetivo no existe).
 
 **Por qué Bandit + Semgrep + Trivy:**
 - **Bandit (SAST Python):** analiza el árbol de sintaxis (AST) de código Python sin configuración previa ni servicios externos.
@@ -20,8 +20,8 @@ flowchart LR
     C --> D["Reporte Markdown / JSON (stdout o --output)"]
 ```
 
-- **Núcleo sin dependencias externas:** `src/models.py`, los tres runners (`src/runners/`), `src/report.py`, `src/cli.py` y las 28 pruebas en `tests/` usan únicamente la librería estándar de Python 3.12.
-- **Contenedor endurecido:** imagen multi-stage basada en `python:3.12-slim` + binario oficial copiado desde `aquasec/trivy:0.77.0` (sin `curl | sh`), ejecutada con usuario no-root (`scanner`).
+- **Núcleo sin dependencias externas:** `src/models.py`, los tres runners (`src/runners/`), `src/report.py`, `src/cli.py` y las 50 pruebas en `tests/` usan únicamente la librería estándar de Python 3.12.
+- **Contenedor endurecido:** imagen multi-stage basada en `python:3.12-slim` + binario oficial copiado desde `aquasec/trivy:0.77.0` (sin `curl | sh`), dependencias Python fijadas (`bandit==1.9.4`, `semgrep==1.190.0`), `/app` de solo lectura y ejecución con usuario no-root (`scanner`).
 
 ## Uso rápido
 
@@ -44,7 +44,7 @@ Opciones útiles del CLI:
 docker run --rm -v "${PWD}:/scan:ro" devsecops-repo-scanner /scan --tools bandit,trivy --format json
 ```
 
-Flags disponibles: `--format {markdown,json}` (por defecto `markdown`), `-o/--output <ruta>` y `--tools <lista>` (por defecto `bandit,semgrep,trivy`).
+Flags disponibles: `--format {markdown,json}` (por defecto `markdown`), `-o/--output <ruta>`, `--tools <lista>` (por defecto `bandit,semgrep,trivy`), `--semgrep-config <ruleset>` (por defecto `p/default`) y `--allow-tool-failures` (continúa con código de salida *best-effort* si falla alguna herramienta; sigue devolviendo `2` si fallan todas).
 
 ## Evidencia: auto-escaneo real del repositorio
 
@@ -59,7 +59,7 @@ Resultado real ejecutando `docker run --rm -v "${PWD}:/scan:ro" devsecops-repo-s
 | INFO | 0 |
 
 - **Código de salida:** `0` (sin hallazgos `HIGH` ni `CRITICAL`).
-- **Detalle:** 9 avisos `LOW` de Bandit (`B404`/`B603` por el uso controlado de `subprocess.run` sin `shell=True` en los runners y tests) y 1 aviso `LOW` de Trivy (`DS-0026`: ausencia de `HEALTHCHECK` en `Dockerfile`, esperado en un contenedor CLI efímero; la regla de usuario no-root `DS-002` pasó sin hallazgos).
+- **Detalle:** 9 avisos `LOW` de Bandit (`B404`/`B603` por el uso controlado de `subprocess.run` sin `shell=True` en los runners y tests) y 1 aviso `LOW` de Trivy (`DS-0026`: ausencia de `HEALTHCHECK` en `Dockerfile`, esperado en un contenedor CLI efímero; la regla de usuario no-root `DS-0002` pasó sin hallazgos).
 
 ## Pruebas unitarias locales
 

@@ -13,15 +13,14 @@ RUN apt-get update \
 
 COPY --from=trivy /usr/local/bin/trivy /usr/local/bin/trivy
 
-RUN pip install --no-cache-dir bandit semgrep
+RUN pip install --no-cache-dir bandit==1.9.4 semgrep==1.190.0
 
 WORKDIR /app
 
 COPY src/ ./src/
 
-# Non-root user with a writable home directory for Trivy and Semgrep caches.
-RUN useradd --create-home --shell /usr/sbin/nologin scanner \
-    && chown -R scanner:scanner /app
+# Non-root user with a writable home directory for Trivy and Semgrep caches; /app stays root-owned read-only.
+RUN useradd --create-home --shell /usr/sbin/nologin scanner
 
 USER scanner
 

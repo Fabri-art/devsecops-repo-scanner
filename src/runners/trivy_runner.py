@@ -118,6 +118,8 @@ def run_trivy(target_path: Path) -> list[Finding]:
             command,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
     except FileNotFoundError as exc:

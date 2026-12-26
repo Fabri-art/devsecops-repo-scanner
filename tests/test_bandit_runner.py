@@ -140,6 +140,8 @@ class TestRunBandit(unittest.TestCase):
             expected_cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         self.assertEqual(len(findings), 2)
@@ -167,6 +169,8 @@ class TestRunBandit(unittest.TestCase):
             expected_cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         self.assertEqual(findings, [])
@@ -212,6 +216,33 @@ class TestRunBandit(unittest.TestCase):
                     run_bandit(target)
 
         self.assertIn("invalid json", str(ctx.exception).lower())
+
+    def test_raises_runtime_error_when_exit_code_1_has_empty_stdout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = Path(tmpdir)
+            completed = subprocess.CompletedProcess(
+                args=["bandit", "-r", "-f", "json", "-q", "--", str(target.resolve(strict=True))],
+                returncode=1,
+                stdout="",
+                stderr="internal bandit crash",
+            )
+
+            with patch("src.runners.bandit_runner.subprocess.run", return_value=completed):
+                with self.assertRaises(RuntimeError) as ctx:
+                    run_bandit(target)
+
+        self.assertIn("internal bandit crash", str(ctx.exception))
+
+    def test_raises_value_error_when_bandit_reports_scan_errors(self) -> None:
+        payload = {
+            "errors": [{"filename": "broken.py", "reason": "syntax error while parsing AST"}],
+            "results": [],
+        }
+
+        with self.assertRaises(ValueError) as ctx:
+            parse_bandit_json(payload)
+
+        self.assertIn("broken.py", str(ctx.exception))
 
 
 if __name__ == "__main__":
